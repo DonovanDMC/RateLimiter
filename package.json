@@ -26,7 +26,7 @@
   "devDependencies": {
     "@eslint/js": "^9.39.4",
     "@stylistic/eslint-plugin": "^5.10.0",
-    "@types/node": "^24.19.4",
+    "@types/node": "^26.6.11",
     "@uwu-codes/eslint-config": "^2.0.8",
     "eslint": "^9.39.4",
     "eslint-plugin-import": "^2.32.0",
