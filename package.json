@@ -27,7 +27,7 @@
     "@eslint/js": "^9.39.4",
     "@stylistic/eslint-plugin": "^5.10.0",
     "@types/node": "^24.19.4",
-    "@uwu-codes/eslint-config": "^2.0.8",
+    "@uwu-codes/eslint-config": "^2.0.11",
     "eslint": "^9.39.4",
     "eslint-plugin-import": "^2.32.0",
     "eslint-plugin-unicorn": "^59.0.1",
