@@ -1,6 +1,6 @@
 {
   "name": "@yiffy/ratelimiter",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "A client for envoyproxy/ratelimit, to check whether a request can go out yet",
   "license": "MIT",
   "author": "Donovan_DMC <hewwo@yiff.rocks>",

@@ -14,7 +14,7 @@ before(async () => {
         req.on("data", (chunk: Buffer) => data += chunk.toString());
         req.on("end", () => {
             bodies.push(JSON.parse(data));
-            const { body = {}, status } = replies.shift() ?? { status: 200 };
+            const { body = {}, status } = replies.shift() ?? { status: 200, body: { allowed: true, retryAfter: 0, limit: null } };
             res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body));
         });
     });
@@ -29,69 +29,63 @@ beforeEach(() => {
     replies = [];
 });
 
-const over = (unit: string, durationUntilReset = "1s"): Reply => ({ status: 429, body: { overallCode: "OVER_LIMIT", statuses: [{ code: "OVER_LIMIT", currentLimit: { requestsPerUnit: 1, unit }, durationUntilReset }] } });
+const LIMIT = { rate: 2, burst: 1 };
+const over = (retryAfter: number): Reply => ({ status: 429, body: { allowed: false, retryAfter, limit: LIMIT } });
 
 void describe("RateLimiter", () => {
-    void it("checks a url as its host", async () => {
-        await new RateLimiter({ url }).check("https://e621.net/posts.json?limit=1");
-        assert.deepEqual(bodies, [{ domain: "outbound", descriptors: [{ entries: [{ key: "host", value: "e621.net" }] }] }]);
+    void it("checks a url as its host, saying who's asking", async () => {
+        await new RateLimiter({ url, source: "tests" }).check("https://e621.net/posts.json?limit=1");
+        await new RateLimiter({ url }).check(new URL("https://e926.net/"));
+        assert.deepEqual(bodies, [{ host: "e621.net", source: "tests" }, { host: "e926.net" }]);
     });
 
-    void it("checks a hostname, a descriptor, or several", async () => {
-        const limiter = new RateLimiter({ url, domain: "other" });
-        await limiter.check("e621.net");
-        await limiter.check([{ host: "e621.net" }, { host: "e621.net", window: "second" }]);
-        assert.deepEqual(bodies, [
-            { domain: "other", descriptors: [{ entries: [{ key: "host", value: "e621.net" }] }] },
-            { domain: "other", descriptors: [{ entries: [{ key: "host", value: "e621.net" }] }, { entries: [{ key: "host", value: "e621.net" }, { key: "window", value: "second" }] }] },
-        ]);
+    void it("checks a hostname", async () => {
+        await new RateLimiter({ url }).check("e621.net");
+        assert.deepEqual(bodies, [{ host: "e621.net" }]);
     });
 
-    void it("says what's left when allowed", async () => {
-        replies.push({ status: 200, body: { overallCode: "OK", statuses: [{ code: "OK", currentLimit: { requestsPerUnit: 2, unit: "SECOND" }, limitRemaining: 1 }] } });
-        assert.deepEqual(await new RateLimiter({ url }).check("e621.net"), { allowed: true, remaining: 1, retryAfter: 0 });
+    void it("passes on the limit when allowed", async () => {
+        replies.push({ status: 200, body: { allowed: true, retryAfter: 0, limit: LIMIT } });
+        assert.deepEqual(await new RateLimiter({ url }).check("e621.net"), { allowed: true, limit: LIMIT, retryAfter: 0 });
     });
 
-    void it("says nothing's left for hosts without a limit", async () => {
-        replies.push({ status: 200, body: { overallCode: "OK", statuses: [{ code: "OK" }] } });
-        assert.deepEqual(await new RateLimiter({ url }).check("example.com"), { allowed: true, remaining: null, retryAfter: 0 });
+    void it("hosts without a limit have none", async () => {
+        replies.push({ status: 200, body: { allowed: true, retryAfter: 0, limit: null } });
+        assert.deepEqual(await new RateLimiter({ url }).check("example.com"), { allowed: true, limit: null, retryAfter: 0 });
     });
 
-    void it("waits until the next window when over", async () => {
-        replies.push(over("SECOND"));
-        const { allowed, remaining, retryAfter } = await new RateLimiter({ url }).check("e621.net");
-        assert.equal(allowed, false);
-        assert.equal(remaining, 0);
-        assert(retryAfter > 0 && retryAfter <= 1005, String(retryAfter));
+    void it("says how long to wait when it can't go", async () => {
+        replies.push(over(420));
+        assert.deepEqual(await new RateLimiter({ url }).check("e621.net"), { allowed: false, limit: LIMIT, retryAfter: 420 });
     });
 
-    void it("uses durationUntilReset for units it can't line up", async () => {
-        replies.push(over("WEEK", "3600.5s"));
-        assert.equal((await new RateLimiter({ url }).check("e621.net")).retryAfter, 3_600_500);
-    });
-
-    void it("checks again until it's allowed", async () => {
-        replies.push(over("SECOND"), over("SECOND"));
+    void it("checks again after waiting until it's allowed", async () => {
+        replies.push(over(150), over(150));
         const start = Date.now();
         assert.equal(await new RateLimiter({ url }).run("e621.net", () => "ran"), "ran");
         assert.equal(bodies.length, 3);
-        assert(Date.now() - start >= 1000);
+        assert(Date.now() - start >= 300);
+    });
+
+    void it("waits a second when a refusal doesn't say how long", async () => {
+        replies.push({ status: 429, body: "nope" });
+        assert.deepEqual(await new RateLimiter({ url }).check("e621.net"), { allowed: false, limit: null, retryAfter: 1000 });
     });
 
     void it("stops waiting when aborted", async () => {
-        replies.push(over("MINUTE"));
+        replies.push(over(60_000));
         await assert.rejects(new RateLimiter({ url }).wait("e621.net", AbortSignal.timeout(50)), { name: "TimeoutError" });
     });
 
     void it("throws when the service fails", async () => {
-        replies.push({ status: 500, body: "oops" });
+        replies.push({ status: 503, body: { error: "redis is unavailable" } });
         await assert.rejects(new RateLimiter({ url }).check("e621.net"), RateLimiterError);
         await assert.rejects(new RateLimiter({ url: "http://127.0.0.1:1" }).check("e621.net"), RateLimiterError);
     });
 
     void it("allows everything when the service fails, with failOpen", async () => {
-        replies.push({ status: 500 });
-        assert.deepEqual(await new RateLimiter({ url, failOpen: true }).check("e621.net"), { allowed: true, remaining: null, retryAfter: 0 });
-        assert.deepEqual(await new RateLimiter({ url: "http://127.0.0.1:1", failOpen: true }).check("e621.net"), { allowed: true, remaining: null, retryAfter: 0 });
+        replies.push({ status: 503 });
+        assert.deepEqual(await new RateLimiter({ url, failOpen: true }).check("e621.net"), { allowed: true, limit: null, retryAfter: 0 });
+        assert.deepEqual(await new RateLimiter({ url: "http://127.0.0.1:1", failOpen: true }).check("e621.net"), { allowed: true, limit: null, retryAfter: 0 });
     });
 });
