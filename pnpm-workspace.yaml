@@ -1,2 +1,4 @@
 packages:
   - "**"
+# only versions out for at least two weeks, in minutes
+minimumReleaseAge: 20160
